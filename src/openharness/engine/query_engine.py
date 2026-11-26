@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import AsyncIterator
+from typing import AsyncIterator, Awaitable, Callable
 
 from openharness.api.client import SupportsStreamingMessages
 from openharness.engine.cost_tracker import CostTracker
@@ -37,6 +37,7 @@ class QueryEngine:
         hook_executor: HookExecutor | None = None,
         tool_metadata: dict[str, object] | None = None,
         effort: str | None = None,
+        between_turns: Callable[[], Awaitable[list[str]]] | None = None,
     ) -> None:
         self._api_client = api_client
         self._tool_registry = tool_registry
@@ -53,6 +54,7 @@ class QueryEngine:
         self._hook_executor = hook_executor
         self._tool_metadata = tool_metadata or {}
         self._effort = effort
+        self._between_turns = between_turns
         self._messages: list[ConversationMessage] = []
         self._cost_tracker = CostTracker()
 
@@ -180,6 +182,7 @@ class QueryEngine:
             hook_executor=self._hook_executor,
             tool_metadata=self._tool_metadata,
             effort=self._effort,
+            between_turns=self._between_turns,
         )
         query_messages = list(self._messages)
         coordinator_context = self._build_coordinator_context_message()
@@ -210,6 +213,7 @@ class QueryEngine:
             hook_executor=self._hook_executor,
             tool_metadata=self._tool_metadata,
             effort=self._effort,
+            between_turns=self._between_turns,
         )
         async for event, usage in run_query(context, self._messages):
             if usage is not None:

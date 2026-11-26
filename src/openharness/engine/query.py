@@ -153,6 +153,19 @@ class QueryContext:
     hook_executor: HookExecutor | None = None
     tool_metadata: dict[str, object] | None = None
     effort: str | None = None
+    # Alfred fork, 0.1.9.post5: messages that arrived for this run while it was working. Called
+    # only between turns — after a tool round, and when the model stops calling tools — never
+    # during a tool call. Each returned text becomes a user text block. ``None`` (the default)
+    # changes nothing.
+    between_turns: Callable[[], Awaitable[list[str]]] | None = None
+
+
+async def _drain_between_turns(context: QueryContext) -> list[str]:
+    """What arrived for this run since the last turn, as text; nothing when no hook is set."""
+    if context.between_turns is None:
+        return []
+    texts = await context.between_turns()
+    return [text for text in texts if isinstance(text, str) and text.strip()]
 
 
 def _append_capped_unique(bucket: list[Any], value: Any, *, limit: int) -> None:
@@ -820,6 +833,16 @@ async def run_query(
             messages.append(coordinator_context_message)
 
         if not final_message.tool_uses:
+            # A message that arrived while the model was writing its answer is not dropped: it
+            # becomes the next user turn, and the loop (and its turn cap) carries on.
+            arrived = await _drain_between_turns(context)
+            if arrived:
+                messages.append(
+                    ConversationMessage(
+                        role="user", content=[TextBlock(text=text) for text in arrived]
+                    )
+                )
+                continue
             if context.hook_executor is not None:
                 await context.hook_executor.execute(
                     HookEvent.STOP,
@@ -881,7 +904,11 @@ async def run_query(
                     is_error=result.is_error,
                 ), None
 
-        messages.append(ConversationMessage(role="user", content=tool_results))
+        # Messages that arrived during the tool round join the same user turn, after the tool
+        # results, so roles still alternate and every tool_use keeps its tool_result.
+        user_content: list[Any] = list(tool_results)
+        user_content.extend(TextBlock(text=text) for text in await _drain_between_turns(context))
+        messages.append(ConversationMessage(role="user", content=user_content))
 
     if context.max_turns is not None:
         raise MaxTurnsExceeded(context.max_turns)
