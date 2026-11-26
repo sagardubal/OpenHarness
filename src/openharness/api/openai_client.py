@@ -42,6 +42,17 @@ MAX_DELAY = 30.0
 _MAX_COMPLETION_TOKEN_MODEL_PREFIXES = ("gpt-5", "o1", "o3", "o4")
 
 
+def _needs_reasoning_content_workaround(model: str) -> bool:
+    """Providers that reject a tool-call follow-up when ``stream_options`` is present.
+
+    Kimi/Moonshot models error on an empty ``reasoning_content`` in that case. Matched on the
+    model name because that is the only provider identity this client is given — a base URL can
+    be any proxy. Everything else keeps ``stream_options``, and therefore keeps reporting usage.
+    """
+    name = (model or "").lower()
+    return "kimi" in name or "moonshot" in name
+
+
 def _token_limit_param_for_model(model: str, max_tokens: int) -> dict[str, int]:
     """Return the correct token limit field for the target OpenAI model.
 
@@ -290,11 +301,19 @@ class OpenAICompatibleClient:
         params.update(_token_limit_param_for_model(request.model, request.max_tokens))
         if openai_tools:
             params["tools"] = openai_tools
-            # Some providers (Kimi) error on empty reasoning_content in
-            # tool-call follow-ups.  Omit the entire stream_options key if
-            # tools are present – avoids triggering model-side thinking mode
+            # Some providers (Kimi/Moonshot) error on empty reasoning_content in tool-call
+            # follow-ups; dropping stream_options avoids triggering the model-side thinking mode
             # that requires reasoning_content on every assistant message.
-            params.pop("stream_options", None)
+            #
+            # PATCHED (Alfred fork): upstream dropped stream_options for EVERY tool-carrying
+            # request, which silently turns off usage reporting for every OpenAI-compatible
+            # provider — OpenAI, Ollama, vLLM and the rest. The provider then sends no usage at
+            # all, the snapshot below defaults to 0/0, and a caller that records it records a run
+            # claiming to have consumed no input tokens, which no completion can truthfully do.
+            # An agent loop sends tools on essentially every turn, so in practice that is all of
+            # them. The workaround is kept for the providers that need it, and nothing else.
+            if _needs_reasoning_content_workaround(request.model):
+                params.pop("stream_options", None)
 
         # Collect full response while streaming text deltas
         collected_content = ""
