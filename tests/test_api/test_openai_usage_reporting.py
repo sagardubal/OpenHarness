@@ -82,3 +82,26 @@ async def test_kimi_and_moonshot_keep_the_upstream_workaround(model: str) -> Non
 async def test_a_request_without_tools_is_unchanged() -> None:
     params = await _sent_params("kimi-k2-instruct", tools=[])
     assert params.get("stream_options") == {"include_usage": True}
+
+
+# --------------------------------------------------------------------------- token limit field
+
+from openharness.api.openai_client import _token_limit_param_for_model  # noqa: E402
+
+
+@pytest.mark.parametrize(
+    "model",
+    ["gpt-5", "gpt-5-mini", "gpt-6-astra", "gpt-7", "GPT-6", "openai/gpt-6-astra",
+     "o1", "o3-mini", "o4-mini", "o5"],
+)
+def test_newer_generations_use_max_completion_tokens(model: str) -> None:
+    assert _token_limit_param_for_model(model, 100) == {"max_completion_tokens": 100}
+
+
+@pytest.mark.parametrize(
+    "model",
+    ["gpt-4o", "gpt-4.1-mini", "gpt-3.5-turbo-0125", "qwen3:14b", "wizardlm-uncensored:latest",
+     "ollama/llama3", "kimi-k2-instruct", "omni-model"],
+)
+def test_older_and_other_models_keep_max_tokens(model: str) -> None:
+    assert _token_limit_param_for_model(model, 100) == {"max_tokens": 100}

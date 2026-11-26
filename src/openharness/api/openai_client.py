@@ -40,6 +40,12 @@ MAX_RETRIES = 3
 BASE_DELAY = 1.0
 MAX_DELAY = 30.0
 _MAX_COMPLETION_TOKEN_MODEL_PREFIXES = ("gpt-5", "o1", "o3", "o4")
+# PATCHED (Alfred fork): the tuple above is a snapshot of the model families that existed when it
+# was written, so every later generation fails on its first request — OpenAI answers
+# "Unsupported parameter: 'max_tokens' ... Use 'max_completion_tokens' instead." (seen live with
+# gpt-6-astra). Matched by generation instead: gpt-5 and every later gpt-N, and every o<digit>
+# reasoning family. The tuple stays for anything that imports it.
+_MAX_COMPLETION_TOKEN_MODEL = re.compile(r"^(?:gpt-(\d+)|o\d)")
 
 
 def _needs_reasoning_content_workaround(model: str) -> bool:
@@ -62,7 +68,8 @@ def _token_limit_param_for_model(model: str, max_tokens: int) -> dict[str, int]:
     normalized = model.strip().lower()
     if "/" in normalized:
         normalized = normalized.rsplit("/", 1)[-1]
-    if normalized.startswith(_MAX_COMPLETION_TOKEN_MODEL_PREFIXES):
+    match = _MAX_COMPLETION_TOKEN_MODEL.match(normalized)
+    if match is not None and (match.group(1) is None or int(match.group(1)) >= 5):
         return {"max_completion_tokens": max_tokens}
     return {"max_tokens": max_tokens}
 
