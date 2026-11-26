@@ -45,6 +45,10 @@ class ApiMessageRequest:
     system_prompt: str | None = None
     max_tokens: int = 4096
     tools: list[dict[str, Any]] = field(default_factory=list)
+    # Anthropic `output_config.effort` ("low" | "medium" | "high" | "xhigh" | "max"). `None`, the
+    # default, sends nothing, so the model's own default applies and upstream behaviour is
+    # unchanged. The caller decides whether the model accepts it; this client does not guess.
+    effort: str | None = None
 
 
 @dataclass(frozen=True)
@@ -217,6 +221,8 @@ class AnthropicApiClient:
             )
         if request.tools:
             params["tools"] = request.tools
+        if request.effort is not None:
+            params["output_config"] = {"effort": request.effort}
         if self._prompt_cache_ttl:
             _mark_cache_breakpoints(params, self._prompt_cache_ttl)
         if self._claude_oauth:

@@ -152,6 +152,7 @@ class QueryContext:
     max_turns: int | None = 200
     hook_executor: HookExecutor | None = None
     tool_metadata: dict[str, object] | None = None
+    effort: str | None = None
 
 
 def _append_capped_unique(bucket: list[Any], value: Any, *, limit: int) -> None:
@@ -722,6 +723,7 @@ async def run_query(
 
         final_message: ConversationMessage | None = None
         usage = UsageSnapshot()
+        stop_reason: str | None = None
 
         try:
             async for event in context.api_client.stream_message(
@@ -731,6 +733,7 @@ async def run_query(
                     system_prompt=context.system_prompt,
                     max_tokens=effective_max_tokens,
                     tools=context.tool_registry.to_api_schema(),
+                    effort=context.effort,
                 )
             ):
                 if isinstance(event, ApiTextDeltaEvent):
@@ -748,6 +751,7 @@ async def run_query(
                 if isinstance(event, ApiMessageCompleteEvent):
                     final_message = event.message
                     usage = event.usage
+                    stop_reason = event.stop_reason
         except Exception as exc:
             error_msg = str(exc)
             if _is_completion_token_limit_error(exc):
@@ -787,6 +791,16 @@ async def run_query(
             if messages and messages[-1].role == "user" and messages[-1].text.startswith("# Coordinator User Context"):
                 coordinator_context_message = messages.pop()
 
+        if stop_reason == "refusal":
+            # The model declined. Reported as a completed turn carrying the reason — with whatever
+            # text arrived before the decline — rather than as the "empty assistant message"
+            # error below, which would misdescribe a policy decision as a malfunction.
+            messages.append(final_message)
+            yield AssistantTurnComplete(
+                message=final_message, usage=usage, stop_reason=stop_reason
+            ), usage
+            return
+
         if final_message.role == "assistant" and final_message.is_effectively_empty():
             log.warning("dropping empty assistant message from provider response")
             yield ErrorEvent(
@@ -798,7 +812,9 @@ async def run_query(
             return
 
         messages.append(final_message)
-        yield AssistantTurnComplete(message=final_message, usage=usage), usage
+        yield AssistantTurnComplete(
+            message=final_message, usage=usage, stop_reason=stop_reason
+        ), usage
 
         if coordinator_context_message is not None:
             messages.append(coordinator_context_message)

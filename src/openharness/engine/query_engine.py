@@ -36,6 +36,7 @@ class QueryEngine:
         ask_user_prompt: AskUserPrompt | None = None,
         hook_executor: HookExecutor | None = None,
         tool_metadata: dict[str, object] | None = None,
+        effort: str | None = None,
     ) -> None:
         self._api_client = api_client
         self._tool_registry = tool_registry
@@ -51,6 +52,7 @@ class QueryEngine:
         self._ask_user_prompt = ask_user_prompt
         self._hook_executor = hook_executor
         self._tool_metadata = tool_metadata or {}
+        self._effort = effort
         self._messages: list[ConversationMessage] = []
         self._cost_tracker = CostTracker()
 
@@ -177,6 +179,7 @@ class QueryEngine:
             ask_user_prompt=self._ask_user_prompt,
             hook_executor=self._hook_executor,
             tool_metadata=self._tool_metadata,
+            effort=self._effort,
         )
         query_messages = list(self._messages)
         coordinator_context = self._build_coordinator_context_message()
@@ -206,6 +209,7 @@ class QueryEngine:
             ask_user_prompt=self._ask_user_prompt,
             hook_executor=self._hook_executor,
             tool_metadata=self._tool_metadata,
+            effort=self._effort,
         )
         async for event, usage in run_query(context, self._messages):
             if usage is not None:

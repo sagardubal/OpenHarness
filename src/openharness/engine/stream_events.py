@@ -22,6 +22,9 @@ class AssistantTurnComplete:
 
     message: ConversationMessage
     usage: UsageSnapshot
+    # The provider's stop reason for this turn, when it gave one — notably "refusal", which a
+    # caller must be able to tell apart from an ordinary (or empty) reply.
+    stop_reason: str | None = None
 
 
 @dataclass(frozen=True)
