@@ -243,6 +243,25 @@ def _normalize_openai_base_url(base_url: str | None) -> str | None:
     return urlunsplit((parts.scheme, parts.netloc, path, parts.query, parts.fragment))
 
 
+def _openai_usage(usage: Any) -> dict[str, int]:
+    """Usage in the shape ``UsageSnapshot`` takes: uncached input, output, cached-read input.
+
+    OpenAI's ``prompt_tokens`` *includes* the cached part (``prompt_tokens_details.cached_tokens``),
+    while Anthropic's ``input_tokens`` excludes it. Subtracting here means every provider reports
+    the same three numbers and a consumer never has to know which one it is talking to. Providers
+    that do not report the detail (Ollama, vLLM, older servers) simply yield zero cached tokens.
+    """
+    prompt = int(getattr(usage, "prompt_tokens", 0) or 0)
+    details = getattr(usage, "prompt_tokens_details", None)
+    cached = int(getattr(details, "cached_tokens", 0) or 0) if details is not None else 0
+    cached = min(cached, prompt)
+    return {
+        "input_tokens": prompt - cached,
+        "output_tokens": int(getattr(usage, "completion_tokens", 0) or 0),
+        "cache_read_input_tokens": cached,
+    }
+
+
 class OpenAICompatibleClient:
     """Client for OpenAI-compatible APIs (DashScope, GitHub Models, etc.).
 
@@ -336,10 +355,7 @@ class OpenAICompatibleClient:
             if not chunk.choices:
                 # Usage-only chunk (some providers send this at the end)
                 if chunk.usage:
-                    usage_data = {
-                        "input_tokens": chunk.usage.prompt_tokens or 0,
-                        "output_tokens": chunk.usage.completion_tokens or 0,
-                    }
+                    usage_data = _openai_usage(chunk.usage)
                 continue
 
             delta = chunk.choices[0].delta
@@ -382,10 +398,7 @@ class OpenAICompatibleClient:
 
             # Usage in chunk (if provider sends it)
             if chunk.usage:
-                usage_data = {
-                    "input_tokens": chunk.usage.prompt_tokens or 0,
-                    "output_tokens": chunk.usage.completion_tokens or 0,
-                }
+                usage_data = _openai_usage(chunk.usage)
 
         # Build the final ConversationMessage
         content: list[ContentBlock] = []
@@ -419,6 +432,7 @@ class OpenAICompatibleClient:
             usage=UsageSnapshot(
                 input_tokens=usage_data.get("input_tokens", 0),
                 output_tokens=usage_data.get("output_tokens", 0),
+                cache_read_input_tokens=usage_data.get("cache_read_input_tokens", 0),
             ),
             stop_reason=finish_reason,
         )

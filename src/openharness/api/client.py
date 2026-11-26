@@ -125,7 +125,11 @@ class AnthropicApiClient:
         base_url: str | None = None,
         claude_oauth: bool = False,
         auth_token_resolver: Callable[[], str] | None = None,
+        prompt_cache_ttl: str | None = None,
     ) -> None:
+        # `None` (the default) sends no cache markup at all, exactly as upstream does. `"5m"` or
+        # `"1h"` marks the stable prefix of every request for Anthropic's prompt cache.
+        self._prompt_cache_ttl = prompt_cache_ttl
         self._api_key = api_key
         self._auth_token = auth_token
         self._base_url = base_url
@@ -213,6 +217,8 @@ class AnthropicApiClient:
             )
         if request.tools:
             params["tools"] = request.tools
+        if self._prompt_cache_ttl:
+            _mark_cache_breakpoints(params, self._prompt_cache_ttl)
         if self._claude_oauth:
             params["betas"] = claude_oauth_betas()
             params["metadata"] = {
@@ -252,9 +258,67 @@ class AnthropicApiClient:
             usage=UsageSnapshot(
                 input_tokens=int(getattr(usage, "input_tokens", 0) or 0),
                 output_tokens=int(getattr(usage, "output_tokens", 0) or 0),
+                cache_read_input_tokens=int(
+                    getattr(usage, "cache_read_input_tokens", 0) or 0
+                ),
+                cache_creation_input_tokens=int(
+                    getattr(usage, "cache_creation_input_tokens", 0) or 0
+                ),
             ),
             stop_reason=getattr(final_message, "stop_reason", None),
         )
+
+
+# Block types Anthropic accepts a cache_control marker on. Thinking blocks are cached along with
+# what precedes them but cannot carry the marker themselves.
+_CACHEABLE_BLOCK_TYPES = frozenset({"text", "tool_use", "tool_result", "image", "document"})
+
+
+def _mark_cache_breakpoints(params: dict[str, Any], ttl: str) -> None:
+    """Mark the stable prefix of an Anthropic request for prompt caching, in place on ``params``.
+
+    Three breakpoints (the limit is four), on the request parts in the order Anthropic caches
+    them — tools, then system, then messages:
+
+    * the **last tool**, so the tool schemas are one cached unit;
+    * the **system prompt**, so instructions are cached even when the tools change;
+    * the **last cacheable block of the last message**, a moving tail: in an agent loop each turn
+      then reads the whole previous turn from cache and writes only what is new.
+
+    The caller's own objects are never mutated (the tool list is shared between requests), so
+    every marked structure is a copy. A prompt shorter than the model's minimum cacheable length
+    is processed normally with no error — caching simply does not happen.
+    """
+    marker: dict[str, str] = {"type": "ephemeral"}
+    if ttl == "1h":
+        marker["ttl"] = "1h"
+
+    tools = params.get("tools")
+    if tools:
+        params["tools"] = [*tools[:-1], {**tools[-1], "cache_control": marker}]
+
+    system = params.get("system")
+    if isinstance(system, str) and system:
+        params["system"] = [{"type": "text", "text": system, "cache_control": marker}]
+
+    messages = params.get("messages")
+    if messages:
+        last = messages[-1]
+        content = last.get("content")
+        if isinstance(content, str) and content:
+            content = [{"type": "text", "text": content}]
+        if isinstance(content, list) and content:
+            blocks = [dict(block) if isinstance(block, dict) else block for block in content]
+            for index in range(len(blocks) - 1, -1, -1):
+                block = blocks[index]
+                if (
+                    isinstance(block, dict)
+                    and block.get("type") in _CACHEABLE_BLOCK_TYPES
+                    and block.get("text", "x") != ""
+                ):
+                    block["cache_control"] = marker
+                    break
+            params["messages"] = [*messages[:-1], {**last, "content": blocks}]
 
 
 def _translate_api_error(exc: APIError) -> OpenHarnessApiError:
